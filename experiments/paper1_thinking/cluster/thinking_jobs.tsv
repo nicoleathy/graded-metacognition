@@ -1,0 +1,8 @@
+# One row per model. Columns (tab-separated): model, expected card (a substring of the name torch reports), GPU memory needed in GB, status, note.
+# The card is the one the model's replication first-wording run used (checked in each run's meta.json, 25 Nov 2026). A job refuses to run on any other card:
+# the thinking-on runs and the thinking-off arm they are compared with must share it. If a card is unavailable, the model's off arm and immediate answer
+# pass are rerun on the card used (plan, "Off arm and platform"), and this row is changed by the authors, not by a job.
+# status "ready": may be submitted once the plan allows it for the phase in question (pilot, regression: the user's go-ahead; main: the frozen plan).
+Qwen/Qwen3-1.7B	A100-SXM4-40GB	16	ready	replication w1 run on an A100-SXM4-40GB
+Qwen/Qwen3-4B	RTX 3090	24	ready	replication w1 run on an RTX 3090 (24 GB: a batch of 16 with a long trace may not fit; the pilot shows it)
+Qwen/Qwen3-8B	L40S	48	ready	replication w1 run on an L40S
