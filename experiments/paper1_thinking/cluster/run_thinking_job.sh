@@ -6,9 +6,9 @@
 #
 # pilot       thinking on, MMLU, the first P1_PILOT_N (200) items, every cell, at the maximum cap (8192 unless P1_CAP is set), greedy unless P1_SAMPLING=qwen3.
 #             Then prints truncation at 2,048, 4,096 and 8,192 tokens and the time per batch. Output: runs/thinking_pilot_<sampling>.
-# regression  thinking OFF through the inherited code, the first P1_REG_N (200) items of each multiple-choice set, then compares the replies with
+# regression  thinking OFF through the inherited code, the first P1_REG_N (200) MMLU items, then compares the parsed labels with
 #             replication_w1 (same model, same card). Output: runs/thinking_regression.
-# main        thinking on, all datasets and cells. Refuses to start without P1_PLAN_HASH (the hash of the frozen plan), P1_CAP and P1_SAMPLING, so a
+# main        thinking on, all datasets and cells, or the one dataset given as the third argument. Refuses to start without P1_PLAN_HASH (the hash of the frozen plan), P1_CAP and P1_SAMPLING, so a
 #             confirmatory run cannot happen before the freeze. Output: runs/thinking_main.
 # The job never uses a token (offline), refuses a card other than P1_EXPECT_CARD, and refuses a tree with local changes to tracked files.
 set -euo pipefail
@@ -21,8 +21,10 @@ slug="${MODEL//\//__}"
 RUN="experiments/paper1_thinking/run_thinking.py"
 REPORT="experiments/paper1_thinking/report.py"
 MC="mmlu mmlu_pro_eng supergpqa_mfg"
+DATASET="${3:-}"                                         # main only: one dataset per job (empty = all four)
+tag="${slug}${DATASET:+_$DATASET}"
 mkdir -p experiments/paper1/runs/logs
-log="experiments/paper1/runs/logs/thinking_${PHASE}_${slug}.log"
+log="experiments/paper1/runs/logs/thinking_${PHASE}_${slug}${3:+_$3}.log"
 echo "=== $MODEL | phase $PHASE | expected card $CARD | $(date '+%F %T') | host $(hostname) | commit $(git rev-parse HEAD 2>/dev/null || echo unknown)" | tee -a "$log"
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then echo "!!! the working tree has local changes: use a clean checkout (commit the runner first)" | tee -a "$log"; exit 1; fi
 GPU=$("$PY" - <<'PY'
@@ -48,12 +50,10 @@ case "$PHASE" in
     N="${P1_REG_N:-200}"; OUT="thinking_regression"
     smoke="thinking_smoke_regression_$(date +%Y%m%d%H%M%S)"
     "$PY" "$RUN" --model "$MODEL" --dataset mmlu --arm off --limit 16 --only yesno_embedded --out "$smoke"
-    for d in $MC; do
-      "$PY" "$RUN" --model "$MODEL" --dataset "$d" --arm off --limit "$N" --out "$OUT" >> "$log" 2>&1
-      stored="experiments/paper1/runs/replication_w1/$slug/$d"
-      echo "-- $d: thinking off, new runner against $stored" | tee -a "$log"
-      "$PY" "$REPORT" regression --new "experiments/paper1/runs/$OUT/$slug/$d" --stored "$stored" | tee -a "$log"
-    done
+    "$PY" "$RUN" --model "$MODEL" --dataset mmlu --arm off --limit "$N" --out "$OUT" >> "$log" 2>&1
+    stored="experiments/paper1/runs/replication_w1/$slug/mmlu"
+    echo "-- mmlu: thinking off, new runner against $stored" | tee -a "$log"
+    "$PY" "$REPORT" regression --new "experiments/paper1/runs/$OUT/$slug/mmlu" --stored "$stored" | tee -a "$log"
     ;;
   main)
     : "${P1_PLAN_HASH:?main runs only after the freeze: give the hash of the frozen plan}"
@@ -61,7 +61,7 @@ case "$PHASE" in
     case "${P1_SAMPLING:-}" in greedy|qwen3) ;; *) echo "!!! give the decoding the plan fixed: P1_SAMPLING=greedy or qwen3"; exit 1;; esac
     OUT="thinking_main"
     echo "frozen plan hash: $P1_PLAN_HASH | cap $P1_CAP | decoding $SAMPLING" | tee -a "$log"
-    for d in $MC triviaqa; do
+    for d in ${DATASET:-$MC triviaqa}; do
       "$PY" "$RUN" --model "$MODEL" --dataset "$d" --arm on --cap "$P1_CAP" --sampling "$SAMPLING" --out "$OUT" >> "$log" 2>&1
     done
     echo "$P1_PLAN_HASH" > "experiments/paper1/runs/$OUT/$slug/PLAN_HASH.txt"
@@ -71,11 +71,12 @@ esac
 
 # Pack what this phase wrote, with a checksum and a provenance note (nothing is deleted or overwritten).
 dir="experiments/paper1/runs"
-outs=$(cd "$dir" && ls -d thinking_*/"$slug" 2>/dev/null | grep -v smoke | grep -E "thinking_(pilot|regression|main)" || true)
-pack="experiments/paper1/cluster/packages/p1_thinking_${PHASE}_${slug}_$(date +%Y%m%d-%H%M).tar.gz"
+outs=$(cd "$dir" && ls -d thinking_*/"$slug" 2>/dev/null | grep -v smoke | grep -E "thinking_${PHASE}" || true)
+if [ -n "$DATASET" ]; then outs="thinking_main/$slug/$DATASET thinking_main/$slug/PLAN_HASH.txt"; fi   # other jobs may still be writing
+pack="experiments/paper1/cluster/packages/p1_thinking_${PHASE}_${tag}_$(date +%Y%m%d-%H%M).tar.gz"
 mkdir -p "$(dirname "$pack")"
-{ echo "model: $MODEL"; echo "phase: $PHASE"; echo "card: $GPU"; echo "packed: $(date '+%F %T')"; echo "host: $(hostname)"; echo "commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"; } > "$dir/thinking_${PHASE}_PACKAGED_${slug}.txt"
-tar -czf "$pack" -C "$dir" $outs "thinking_${PHASE}_PACKAGED_${slug}.txt"
+{ echo "model: $MODEL"; echo "phase: $PHASE"; echo "card: $GPU"; echo "packed: $(date '+%F %T')"; echo "host: $(hostname)"; echo "commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"; } > "$dir/thinking_${PHASE}_PACKAGED_${tag}.txt"
+tar -czf "$pack" -C "$dir" $outs "thinking_${PHASE}_PACKAGED_${tag}.txt"
 ( cd "$(dirname "$pack")" && { command -v sha256sum >/dev/null && sha256sum "$(basename "$pack")" || shasum -a 256 "$(basename "$pack")"; } > "$(basename "$pack").sha256" )
 echo "$pack"; cat "$pack.sha256"
 echo "=== finished $MODEL $PHASE | $(date '+%F %T')" | tee -a "$log"

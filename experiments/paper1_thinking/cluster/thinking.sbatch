@@ -20,4 +20,4 @@ export HF_HOME="${HF_HOME:-$HOME/.cache/huggingface}"
 export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1            # weights and datasets were fetched beforehand; no job uses a token
 export HF_HUB_DISABLE_IMPLICIT_TOKEN=1
 export PYTHONUNBUFFERED=1
-exec bash experiments/paper1_thinking/cluster/run_thinking_job.sh "$MODEL" "$PHASE"
+exec bash experiments/paper1_thinking/cluster/run_thinking_job.sh "$MODEL" "$PHASE" ${3:+"$3"}
