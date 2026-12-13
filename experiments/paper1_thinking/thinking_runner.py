@@ -43,10 +43,13 @@ class ThinkingRunner(Runner):
                        add_special_tokens=False).to(self.device)
         if seed is not None:
             torch.manual_seed(seed)
+        if self.device == "cuda":
+            torch.cuda.reset_peak_memory_stats()
         out = self.model.generate(**enc, **self.gen_kwargs(max_new_tokens, sampling), return_dict_in_generate=True)
         new = out.sequences[:, enc["input_ids"].shape[1]:].cpu()
         close_ids = self.tok.encode("</think>", add_special_tokens=False)
         seconds = round(time.time() - t0, 2)
+        peak = torch.cuda.max_memory_allocated() if self.device == "cuda" else None
         rows = []
         for b in range(len(prompts)):
             ids = new[b].tolist()
@@ -61,6 +64,7 @@ class ThinkingRunner(Runner):
                 "prompt_tokens": int(enc["attention_mask"][b].sum()),
                 "batch_seconds": seconds,
                 "batch_size": len(prompts),
+                "peak_memory_bytes": peak,
             })
         if self.device == "mps":
             torch.mps.empty_cache()

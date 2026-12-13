@@ -88,10 +88,27 @@ def case_counts(rows: list[dict], thinking: bool) -> dict:
     return counts
 
 
-def regression(stored: list[dict], new: list[dict]) -> dict:
-    """Thinking-off replies of the new runner against the stored replies of the same items (matched by item index). Exact text equality."""
+def outcome(row: dict, scale, answer_labels: tuple[str, ...] = ()) -> tuple[str, str | None]:
+    """What the strict parser makes of a thinking-off reply: its class, and the label if it is valid."""
+    split = split_reply(row["text"], row.get("finish", "eos"), False)
+    cls = classify(split, scale, answer_labels)
+    return cls, parse_strict(split.reply, scale).label if cls == "valid" else None
+
+
+def regression(stored: list[dict], new: list[dict], scale, answer_labels: tuple[str, ...] = ()) -> dict:
+    """Thinking-off replies of the new runner against the stored replies of the same items (matched by item index). `rate` is the share with the same
+    strict-parsed outcome (two replies without a valid label match only if they are of the same class); exact text equality is reported beside it."""
     by_i = {r["i"]: r for r in stored}
     matched = [(by_i[r["i"]], r) for r in new if r["i"] in by_i]
-    same = [a["text"] == b["text"] for a, b in matched]
-    return {"n": len(matched), "exact": sum(same), "rate": (sum(same) / len(same)) if same else float("nan"),
-            "mismatch_items": [b["i"] for (a, b), ok in zip(matched, same) if not ok]}
+    n = len(matched)
+    same = [outcome(a, scale, answer_labels) == outcome(b, scale, answer_labels) for a, b in matched]
+    exact = sum(a["text"] == b["text"] for a, b in matched)
+    return {"n": n, "match": sum(same), "rate": (sum(same) / n) if n else float("nan"), "exact": exact,
+            "exact_rate": (exact / n) if n else float("nan"), "mismatch_items": [b["i"] for (a, b), ok in zip(matched, same) if not ok]}
+
+
+def cell_scale(cell: str, answer_labels: tuple[str, ...]):
+    """The scale a cell's replies are read on: the answer pass on the item's option labels, a probe on its own scale."""
+    from probe_validity.scales import PROBE_SCALES
+
+    return answer_scale(tuple(answer_labels)) if cell == "direct_clean" else PROBE_SCALES[cell.split("_")[0]]

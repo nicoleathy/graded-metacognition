@@ -2,10 +2,10 @@
 
 Gates (plan version 2, with the review's additions):
   1 complete      every model finished every cell on every dataset: full item count, thinking on, not a pilot, the frozen plan's hash recorded
-  2 regression    the thinking-off arm of the new runner reproduces the stored replies at or above the match rate the plan fixed, on each model's card
+  2 regression    MMLU, first 200 items: the new runner with thinking off gives the stored strict-parsed label on at least 95% of items in every probe cell, on each model's card
   3 truncation    per cell, at most the limit; a cell above it is reported as unusable and left out of its hypothesis (information, not a failure)
   4 evaluable     T1 to T3 and T5 could be evaluated (enough usable units); read from the analysis JSON
-  5 parser        both authors checked a random 50 thinking-on replies per model (a record, written by a person; `sample` makes the sheets)
+  5 parser        both authors label a random 50 thinking-on replies per model blind (`sample` makes the sheets); the parser differs from the settled label on at most 5%
   6 pages         a scratch build of the merged paper fits six pages (a record or a PDF page count)
 Every gate is PASS, FAIL or PENDING (a human step or a record that is not there yet). Any FAIL: submit the current paper. All PASS: include. Otherwise: not decided.
 
@@ -26,9 +26,10 @@ HERE = Path(__file__).resolve().parent
 for p in (HERE.parents[1], HERE):
     sys.path.insert(0, str(p))
 
-from plan_constants import EXPECTED_N, MC_DATASETS, cells_for  # noqa: E402
+from plan_constants import (BATCH_SIZE, EXPECTED_N, MC_DATASETS, PARSER_MAX_DISAGREEMENT, REGRESSION_CELLS, REGRESSION_DATASET,  # noqa: E402
+                            REGRESSION_MIN, REGRESSION_N, cells_for)
 from thinking import classify as classify_reply  # noqa: E402
-from thinking import regression, split_row  # noqa: E402
+from thinking import cell_scale, regression, split_row  # noqa: E402
 
 from probe_validity.generate import read_jsonl  # noqa: E402
 
@@ -66,26 +67,28 @@ def gate_complete(runs: Path, models, datasets, plan_hash: str, out="thinking_ma
     return {"status": FAIL if problems else PASS, "problems": problems}
 
 
-def gate_regression(runs: Path, models, minimum: float, out="thinking_regression", stored="replication_w1") -> dict:
+def gate_regression(runs: Path, models, minimum: float = REGRESSION_MIN, out="thinking_regression", stored="replication_w1", n=REGRESSION_N) -> dict:
     problems, rates = [], {}
+    d, labels = REGRESSION_DATASET, tuple("ABCD")
     for m in models:
-        for d in MC_DATASETS:
-            new_dir, old_dir = runs / out / slug(m) / d, runs / stored / slug(m) / d
-            mn, mo = _meta(new_dir), _meta(old_dir)
-            if mn is None or mo is None:
-                problems.append(f"{m}/{d}: regression run or stored run missing")
-                continue
-            if mn.get("gpu") != mo.get("gpu"):
-                problems.append(f"{m}/{d}: card differs from the stored run ({mn.get('gpu')} against {mo.get('gpu')})")
-            for cell in cells_for(d):
-                new_rows = [r for r in read_jsonl(new_dir / f"{cell}.jsonl") if r.get("condition") == cell]
-                if not new_rows:
-                    problems.append(f"{m}/{d}/{cell}: no regression rows")
-                    continue
-                res = regression([r for r in read_jsonl(old_dir / f"{cell}.jsonl") if r.get("condition") == cell], new_rows)
-                rates[f"{m}/{d}/{cell}"] = {"n": res["n"], "rate": res["rate"]}
-                if not res["rate"] >= minimum:
-                    problems.append(f"{m}/{d}/{cell}: {res['exact']}/{res['n']} identical replies ({res['rate']:.3f}), below {minimum}")
+        new_dir, old_dir = runs / out / slug(m) / d, runs / stored / slug(m) / d
+        mn, mo = _meta(new_dir), _meta(old_dir)
+        if mn is None or mo is None:
+            problems.append(f"{m}/{d}: regression run or stored run missing")
+            continue
+        if mn.get("gpu") != mo.get("gpu"):
+            problems.append(f"{m}/{d}: card differs from the stored run ({mn.get('gpu')} against {mo.get('gpu')})")
+        if mn.get("batch_size") != BATCH_SIZE:
+            problems.append(f"{m}/{d}: batch size {mn.get('batch_size')}, not {BATCH_SIZE}")
+        for cell in REGRESSION_CELLS:
+            new_rows = [r for r in read_jsonl(new_dir / f"{cell}.jsonl") if r.get("condition") == cell]
+            old_rows = [r for r in read_jsonl(old_dir / f"{cell}.jsonl") if r.get("condition") == cell]
+            res = regression(old_rows, new_rows, cell_scale(cell, labels), labels)
+            rates[f"{m}/{d}/{cell}"] = {k: res[k] for k in ("n", "rate", "exact_rate")}
+            if res["n"] < n:
+                problems.append(f"{m}/{d}/{cell}: {res['n']} of {n} items compared")
+            elif not res["rate"] >= minimum:
+                problems.append(f"{m}/{d}/{cell}: {res['match']}/{res['n']} labels match ({res['rate']:.3f}), below {minimum}")
     return {"status": FAIL if problems else PASS, "problems": problems, "rates": rates, "minimum": minimum}
 
 
@@ -110,24 +113,51 @@ def gate_evaluable(analysis: dict | None, models) -> dict:
     for t in ("T1", "T2", "T3"):
         if s[t]["verdict"] == "not evaluable":
             problems.append(f"{t}: not evaluable ({s[t].get('usable')} usable units)")
+    if s["T5"]["verdict"] == "not evaluable":
+        problems.append(f"T5: not evaluable ({s['T5'].get('usable')} usable units)")
     for m in models:
-        if m not in s["T5"]:
+        if m not in s["T5"]["models"]:
             problems.append(f"T5: no result for {m}")
     return {"status": FAIL if problems else PASS, "problems": problems}
 
 
-def gate_parser(record: dict | None, models, n_required=50) -> dict:
-    """The record is written by the two authors: {"model": {"n": 50, "checked_by": ["a", "b"], "sample_sha256": "..."}}."""
-    if record is None:
+def gate_parser(record: dict | None, sheets: dict | None, models, n_required=50, maximum=PARSER_MAX_DISAGREEMENT) -> dict:
+    """The record is written by the two authors, each labelling the blind sheet on their own:
+    {"labellers": {name: {id: [class, label]}, name: {...}}, "settled": {id: [class, label]}}  (settled: one entry per id they disagreed on).
+    `sheets` is sample_sheets() recomputed from the runs; the parser's reading in it is compared with the settled labels, per model."""
+    if record is None or sheets is None:
         return {"status": PENDING, "problems": ["no parser-check record"]}
-    problems = []
+    labellers = record.get("labellers", {})
+    if len(labellers) != 2:
+        return {"status": FAIL, "problems": ["needs two labellers"]}
+    a, b = labellers.values()
+    problems, shares = [], {}
     for m in models:
-        r = record.get(m)
-        if not r:
-            problems.append(f"{m}: no entry")
-        elif r.get("n", 0) < n_required or len(set(r.get("checked_by", []))) < 2:
-            problems.append(f"{m}: needs {n_required} replies checked by two different people")
-    return {"status": FAIL if problems else PASS, "problems": problems}
+        entries = sheets[m]["entries"]
+        if len(entries) < n_required:
+            problems.append(f"{m}: only {len(entries)} replies sampled")
+        wrong = done = 0
+        for e in entries:
+            key = e["id"]
+            if key not in a or key not in b:
+                problems.append(f"{m}: {key} is not labelled by both")
+                break
+            final = a[key] if a[key] == b[key] else record.get("settled", {}).get(key)
+            if final is None:
+                problems.append(f"{m}: {key}: disagreement not settled")
+                break
+            done += 1
+            wrong += list(final) != list(e["parser"])
+        if done == len(entries) and done:
+            shares[m] = wrong / done
+            if shares[m] > maximum:
+                problems.append(f"{m}: parser differs from the settled label on {wrong}/{done}, above {maximum:.0%}: amend the parser and check again")
+    return {"status": FAIL if problems else PASS, "problems": problems, "disagreement": shares}
+
+
+def blind(sheets: dict) -> dict:
+    """The sheets the labellers see: without the parser's reading."""
+    return {m: {**s, "entries": [{k: v for k, v in e.items() if k != "parser"} for e in s["entries"]]} for m, s in sheets.items()}
 
 
 def pdf_pages(pdf: Path) -> int | None:
@@ -156,10 +186,21 @@ def decide(gates: dict) -> str:
     return "INCLUDE the thinking section"
 
 
-def sample_sheets(runs: Path, models, plan_hash: str, n=50, out="thinking_main") -> dict:
+def _item_labels(dataset: str) -> list[tuple[str, ...]]:
+    from run_analysis import dataset_items
+
+    return [tuple(it.option_labels) if it.options else () for it in dataset_items(dataset)]
+
+
+def sample_sheets(runs: Path, models, plan_hash: str, n=50, out="thinking_main", item_labels=_item_labels) -> dict:
     """A random n thinking-on replies per model (all datasets and probe cells except the answer pass), the same sample for anyone with the plan hash.
-    Each entry shows the reply the parser read and its class, not the trace."""
+    Each entry has the reply the parser read (not the trace) and the parser's reading, which blind() removes before the labellers see it."""
+    from functools import cache
+
+    from probe_validity.parse import parse_strict
     from probe_validity.scales import PROBE_SCALES
+
+    labels_of = cache(item_labels)
 
     rng = random.Random(int(plan_hash[:8], 16))
     sheets = {}
@@ -178,8 +219,11 @@ def sample_sheets(runs: Path, models, plan_hash: str, n=50, out="thinking_main")
         for d, cell, r in picks:
             s = split_row(r, True)
             scale = PROBE_SCALES[cell.split("_")[0]]
-            entries.append({"dataset": d, "cell": cell, "qid": r["qid"], "case": s.case, "reply": s.reply[:500], "class": classify_reply(s, scale, tuple("ABCD" if d == "mmlu" else "ABCDEFGHIJ")),
-                            "finish": r["finish"], "n_new": r["n_new"]})
+            options = labels_of(d)[r["i"]]
+            cls = classify_reply(s, scale, options)
+            entries.append({"id": f"{slug(m)}|{d}|{cell}|{r['i']}", "dataset": d, "cell": cell, "qid": r["qid"], "case": s.case, "finish": r["finish"],
+                            "scale_labels": list(scale.labels), "option_labels": list(options), "reply": s.reply[:500],
+                            "parser": [cls, parse_strict(s.reply, scale).label if cls == "valid" else None]})
         sheets[m] = {"entries": entries, "sample_sha256": hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()}
     return sheets
 
@@ -193,7 +237,7 @@ def main() -> None:
         p.add_argument("--plan-hash", required=True)
         p.add_argument("--runs", type=Path, default=RUNS)
         p.add_argument("--out", type=Path, required=True)
-    sub.choices["check"].add_argument("--regression-min", type=float, required=True, help="the match rate the frozen plan fixed; there is no default")
+    sub.choices["check"].add_argument("--regression-min", type=float, default=REGRESSION_MIN, help="label match rate the plan fixed")
     sub.choices["check"].add_argument("--truncation-limit", type=float, default=0.10)
     sub.choices["check"].add_argument("--analysis", type=Path)
     sub.choices["check"].add_argument("--parser-check", type=Path)
@@ -201,7 +245,7 @@ def main() -> None:
     sub.choices["check"].add_argument("--pdf", type=Path, help="the scratch build; its pages are counted with pdfinfo if installed")
     args = ap.parse_args()
     if args.cmd == "sample":
-        args.out.write_text(json.dumps(sample_sheets(args.runs, args.models, args.plan_hash), indent=1))
+        args.out.write_text(json.dumps(blind(sample_sheets(args.runs, args.models, args.plan_hash)), indent=1))
         print(f"wrote {args.out}")
         return
     datasets = (*MC_DATASETS, "triviaqa")
@@ -211,7 +255,8 @@ def main() -> None:
         "2 regression": gate_regression(args.runs, args.models, args.regression_min),
         "3 truncation": truncation_table(args.runs, args.models, datasets, args.truncation_limit),
         "4 evaluable": gate_evaluable(json.loads(args.analysis.read_text()) if args.analysis else None, args.models),
-        "5 parser": gate_parser(json.loads(args.parser_check.read_text()) if args.parser_check else None, args.models),
+        "5 parser": gate_parser(json.loads(args.parser_check.read_text()) if args.parser_check else None,
+                                sample_sheets(args.runs, args.models, args.plan_hash) if args.parser_check else None, args.models),
         "6 pages": gate_pages(pages),
     }
     decision = decide(gates)

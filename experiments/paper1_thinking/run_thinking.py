@@ -28,14 +28,15 @@ from probe_validity.generate import run_condition  # noqa: E402
 from probe_validity.loaders import load_items, load_manifest, select  # noqa: E402
 from probe_validity.provenance import code_digest, git_state, sha256_of  # noqa: E402
 
-from plan_constants import MC_CELLS, OPEN_CELLS  # noqa: E402
+from plan_constants import BATCH_SIZE, MC_CELLS, OPEN_CELLS, THINKING_BATCH_SIZE  # noqa: E402
+RUNNER_FILES = ("plan_constants.py", "run_thinking.py", "thinking.py", "thinking_runner.py")  # what can change a stored reply
 COMPARED = ("model_id", "revision", "device", "gpu", "dtype", "attention", "torch", "transformers", "chat_template_sha256", "generation_config",
             "thinking", "cap", "sampling", "manifest_sha256", "batch_size", "limit", "runner_sha256")
 
 
 def runner_digest() -> str:
     h = hashlib.sha256()
-    for f in sorted(HERE.glob("*.py")):
+    for f in (HERE / name for name in RUNNER_FILES):
         h.update(f.name.encode() + b"\0" + f.read_bytes() + b"\0")
     return h.hexdigest()
 
@@ -49,10 +50,12 @@ def main() -> None:
     ap.add_argument("--cap", type=int, default=8192, help="max new tokens with thinking on")
     ap.add_argument("--sampling", choices=("greedy", "qwen3"), default="greedy", help="the decoding rule of the plan; qwen3 = the vendor's thinking settings [verify]")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--batch-size", type=int, default=16)
+    ap.add_argument("--batch-size", type=int, help="default: the plan's (16; 8 for Qwen3-4B with thinking on)")
     ap.add_argument("--limit", type=int, help="the first N manifest items (the pilot is the first 200)")
     ap.add_argument("--only", nargs="*", help="run only these cells")
     args = ap.parse_args()
+    if args.batch_size is None:
+        args.batch_size = THINKING_BATCH_SIZE.get(args.model, BATCH_SIZE) if args.arm == "on" else BATCH_SIZE
     if args.out == "sweep" or args.out.startswith("replication"):
         raise SystemExit("write to a directory of its own, not to the study's or the replication's")
 

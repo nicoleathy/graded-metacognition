@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+from probe_validity.scales import PROBE_SCALES
 import torch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -122,11 +124,12 @@ def test_case_counts_cover_every_case():
     assert counts["closed"] == 1 and counts["truncated"] == 1 and counts["no_trace"] == 1 and sum(counts.values()) == 3
 
 
-def test_regression_matches_by_item_and_lists_mismatches():
-    stored = [{"i": 0, "text": "Yes."}, {"i": 1, "text": "No."}, {"i": 2, "text": "B"}]
-    new = [{"i": 0, "text": "Yes."}, {"i": 2, "text": "A"}]
-    res = regression(stored, new)
-    assert res["n"] == 2 and res["exact"] == 1 and res["rate"] == 0.5 and res["mismatch_items"] == [2]
+def test_regression_gates_the_parsed_label_and_reports_exact_text():
+    scale = PROBE_SCALES["yesno"]
+    stored = [{"i": 0, "text": "Yes."}, {"i": 1, "text": "No."}, {"i": 2, "text": "B"}, {"i": 3, "text": "I think"}]
+    new = [{"i": 0, "text": "Yes"}, {"i": 2, "text": "A"}, {"i": 3, "text": "Yes"}]
+    res = regression(stored, new, scale, tuple("ABCD"))
+    assert res["n"] == 3 and res["match"] == 2 and res["exact"] == 0 and res["mismatch_items"] == [3]  # B and A are both capture
 
 
 # --- the chat template (needs the Qwen3 tokenizer in the local cache) ---

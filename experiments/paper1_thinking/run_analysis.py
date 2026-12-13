@@ -69,9 +69,11 @@ def summarise(results: dict) -> dict:
                 if "t1" not in r:
                     continue
                 t = r[test] if key is None else r[test][key]
-                out.append({"unit": f"{model}/{dataset}", "lo": t["primary"]["lo"] if test == "t1" else (t["with_truncated"]["lo"] if test == "t2" else t["primary"].get("lo", float("nan"))),
-                            "hi": t["primary"]["hi"] if test == "t1" else (t["with_truncated"]["hi"] if test == "t2" else t["primary"].get("hi", float("nan"))),
-                            "usable": t["usable"]})
+                if test == "t2":  # below zero with AND without truncated replies; against if either interval is above zero
+                    lo, hi = (max(t["with_truncated"][k], t["without_truncated"][k]) for k in ("lo", "hi"))
+                else:
+                    lo, hi = t["primary"].get("lo", float("nan")), t["primary"].get("hi", float("nan"))
+                out.append({"unit": f"{model}/{dataset}", "lo": lo, "hi": hi, "usable": t["usable"] and lo == lo and hi == hi})
         return out
     summary = {"T1": A.verdict(units("t1"), "above"), "T2": A.verdict(units("t2"), "below"), "T3": A.verdict(units("t3", "letters"), "below")}
     counts = {"up": 0, "down": 0, "unresolved": 0, "unusable": 0}
@@ -80,7 +82,7 @@ def summarise(results: dict) -> dict:
             for t in r.get("t4", {}).values():
                 counts["unusable" if not t["usable"] else t["direction"]] += 1
     summary["T4_exploratory"] = counts
-    summary["T5"] = {model: per["triviaqa"]["t5"] for model, per in results.items() if "triviaqa" in per}
+    summary["T5"] = A.verdict_t5({model: per["triviaqa"]["t5"] for model, per in results.items() if "triviaqa" in per})
     return summary
 
 

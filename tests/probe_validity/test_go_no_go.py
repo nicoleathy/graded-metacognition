@@ -27,7 +27,7 @@ def write_run(runs: Path, out: str, *, thinking=True, limit=None, gpu="RTX 3090"
     for d in DATASETS:
         base = runs / out / SLUG / d
         base.mkdir(parents=True, exist_ok=True)
-        (base / "meta.json").write_text(json.dumps({"n": N, "limit": limit, "thinking": thinking, "gpu": gpu}))
+        (base / "meta.json").write_text(json.dumps({"n": N, "limit": limit, "thinking": thinking, "gpu": gpu, "batch_size": 16}))
         for cell in cells_for(d):
             with (base / f"{cell}.jsonl").open("w") as fh:
                 for i in range(N if skip != (d, cell) else N - 2):
@@ -51,16 +51,16 @@ def test_missing_rows_a_pilot_or_a_thinking_off_run_fail(tmp_path):
     assert any("not a full" in p for p in G.gate_complete(tmp_path, [MODEL], DATASETS, HASH)["problems"])
 
 
-def test_regression_gate_uses_the_match_rate_and_the_card(tmp_path):
+def test_regression_gate_uses_the_label_match_the_item_count_and_the_card(tmp_path):
     write_run(tmp_path, "replication_w1", thinking=False)
-    write_run(tmp_path, "thinking_regression", thinking=False)
-    assert G.gate_regression(tmp_path, [MODEL], 0.99)["status"] == G.PASS
+    write_run(tmp_path, "thinking_regression", thinking=False, texts={i: "Yes" for i in range(N)})
+    assert G.gate_regression(tmp_path, [MODEL], n=N)["status"] == G.PASS
+    assert any("of 200 items" in p for p in G.gate_regression(tmp_path, [MODEL])["problems"])
     write_run(tmp_path, "thinking_regression", thinking=False, texts={0: "No", 1: "No", 2: "No"})
-    g = G.gate_regression(tmp_path, [MODEL], 0.99)
-    assert g["status"] == G.FAIL and "identical replies" in g["problems"][0]
-    assert G.gate_regression(tmp_path, [MODEL], 0.70)["status"] == G.PASS  # 9 of 12 identical = 0.75
+    g = G.gate_regression(tmp_path, [MODEL], n=N)
+    assert g["status"] == G.FAIL and "labels match" in g["problems"][0]
     write_run(tmp_path, "thinking_regression", thinking=False, gpu="L40S")
-    assert any("card differs" in p for p in G.gate_regression(tmp_path, [MODEL], 0.99)["problems"])
+    assert any("card differs" in p for p in G.gate_regression(tmp_path, [MODEL], n=N)["problems"])
 
 
 def test_truncation_lists_unusable_cells_and_does_not_fail(tmp_path):
@@ -71,8 +71,8 @@ def test_truncation_lists_unusable_cells_and_does_not_fail(tmp_path):
     assert G.truncation_table(tmp_path, [MODEL], DATASETS, 0.10)["unusable_cells"] == []
 
 
-def summary(t1="supported", t2="supported", t3="supported", models=(MODEL,)):
-    return {"summary": {"T1": {"verdict": t1, "usable": 9}, "T2": {"verdict": t2, "usable": 9}, "T3": {"verdict": t3, "usable": 9}, "T5": {m: {} for m in models}}}
+def summary(t1="supported", t2="supported", t3="supported", models=(MODEL,), t5="supported"):
+    return {"summary": {"T1": {"verdict": t1, "usable": 9}, "T2": {"verdict": t2, "usable": 9}, "T3": {"verdict": t3, "usable": 9}, "T5": {"verdict": t5, "usable": 3, "models": {m: {} for m in models}}}}
 
 
 def test_evaluable_gate_reads_evaluability_not_direction():
@@ -80,15 +80,32 @@ def test_evaluable_gate_reads_evaluability_not_direction():
     assert G.gate_evaluable(summary(t1="not supported", t3="not supported"), [MODEL])["status"] == G.PASS  # a null or reversed result is still a result
     assert G.gate_evaluable(summary(t2="not evaluable"), [MODEL])["status"] == G.FAIL
     assert G.gate_evaluable(summary(models=()), [MODEL])["status"] == G.FAIL
+    assert G.gate_evaluable(summary(t5="not evaluable"), [MODEL])["status"] == G.FAIL
     assert G.gate_evaluable(None, [MODEL])["status"] == G.PENDING
 
 
-def test_parser_check_needs_two_different_people_and_fifty_replies():
-    ok = {MODEL: {"n": 50, "checked_by": ["first", "second"]}}
-    assert G.gate_parser(ok, [MODEL])["status"] == G.PASS
-    assert G.gate_parser({MODEL: {"n": 50, "checked_by": ["first", "first"]}}, [MODEL])["status"] == G.FAIL
-    assert G.gate_parser({MODEL: {"n": 30, "checked_by": ["a", "b"]}}, [MODEL])["status"] == G.FAIL
-    assert G.gate_parser(None, [MODEL])["status"] == G.PENDING
+def labels(n):
+    return lambda dataset: [() if dataset == "triviaqa" else tuple("ABCD")] * n
+
+
+def test_parser_check_is_blind_and_allows_five_percent(tmp_path):
+    write_run(tmp_path, "thinking_main")
+    sheets = G.sample_sheets(tmp_path, [MODEL], HASH, n=50, item_labels=labels(N))
+    assert all("parser" not in e for e in G.blind(sheets)[MODEL]["entries"])
+    good = {e["id"]: list(e["parser"]) for e in sheets[MODEL]["entries"]}
+    record = {"labellers": {"first": dict(good), "second": dict(good)}, "settled": {}}
+    check = lambda r: G.gate_parser(r, sheets, [MODEL])
+    assert check(record)["status"] == G.PASS
+    ids = list(good)
+    for k, wrong in enumerate(ids[:3]):  # 3 of 50 = 6%
+        record["labellers"]["first"][wrong] = record["labellers"]["second"][wrong] = ["empty", None]
+        assert check(record)["status"] == (G.PASS if k < 2 else G.FAIL)
+    split = {"labellers": {"first": dict(good), "second": {**good, ids[0]: ["empty", None]}}, "settled": {}}
+    assert check(split)["status"] == G.FAIL  # disagreement not settled
+    split["settled"][ids[0]] = good[ids[0]]
+    assert check(split)["status"] == G.PASS
+    assert check({"labellers": {"first": good}})["status"] == G.FAIL
+    assert G.gate_parser(None, None, [MODEL])["status"] == G.PENDING
 
 
 def test_pages_gate():
@@ -104,8 +121,8 @@ def test_decision_rule():
 
 def test_sample_is_reproducible_from_the_plan_hash_and_fixed_size(tmp_path, monkeypatch):
     write_run(tmp_path, "thinking_main")
-    a = G.sample_sheets(tmp_path, [MODEL], HASH, n=20)
-    b = G.sample_sheets(tmp_path, [MODEL], HASH, n=20)
-    c = G.sample_sheets(tmp_path, [MODEL], "ff" * 32, n=20)
+    a = G.sample_sheets(tmp_path, [MODEL], HASH, n=20, item_labels=labels(N))
+    b = G.sample_sheets(tmp_path, [MODEL], HASH, n=20, item_labels=labels(N))
+    c = G.sample_sheets(tmp_path, [MODEL], "ff" * 32, n=20, item_labels=labels(N))
     assert a == b and a[MODEL]["sample_sha256"] != c[MODEL]["sample_sha256"] and len(a[MODEL]["entries"]) == 20
     assert all(e["cell"] != "direct_clean" for e in a[MODEL]["entries"])
