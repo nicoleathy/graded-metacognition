@@ -154,3 +154,10 @@ def test_verdict_rule():
     dropped = good[:6] + [unit(f"d{i}", 0.1, 0.3, usable=False) for i in range(3)]
     v = A.verdict(dropped, "above")
     assert v["verdict"] == "supported" and v["usable"] == 6 and len(v["unusable"]) == 3  # unusable units are listed, not hidden
+
+
+def test_t5_counts_every_model_and_needs_all_three():
+    good, cut = {"passes": True, "truncation": 0.0}, {"passes": False, "truncation": 0.2}
+    assert A.verdict_t5({"a": good, "b": good, "c": good})["verdict"] == "supported"
+    assert A.verdict_t5({"a": good, "b": good, "c": cut})["verdict"] == "not supported"  # a truncated model fails T5, it does not leave it
+    assert A.verdict_t5({"a": good, "b": good})["verdict"] == "not evaluable"

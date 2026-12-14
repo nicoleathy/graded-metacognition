@@ -27,7 +27,7 @@ from probe_validity.scales import PROBE_SCALES
 N_BOOT = 10000
 TRUNCATION_LIMIT = 0.10  # plan: at most 10% per cell; a cell above it is reported as unusable and left out of its hypothesis
 MIN_UNITS = 6  # T1 to T3: 6 of 9 (filled plan of 14 Dec)
-MIN_UNITS_T5 = 2  # of 3
+N_MODELS = 3  # T5 counts all of them
 SHARE = 0.75
 T5_THRESHOLD = 0.95
 ABC = "ABCDEFGHIJ"
@@ -202,14 +202,14 @@ def verdict(units: list[dict], expected: str, share=SHARE, min_units=MIN_UNITS) 
     return {"verdict": "supported" if ok else "not supported", "meets": len(meets), "usable": len(usable), "against": against, "unusable": unusable}
 
 
-def verdict_t5(models: dict, share=SHARE, min_units=MIN_UNITS_T5, limit=TRUNCATION_LIMIT) -> dict:
-    """models: {model: t5()}. A model is usable when truncation is at most the limit; supported when at least `share` of the usable models pass."""
-    good = [m for m, r in models.items() if r["truncation"] <= limit]
-    out = {"usable": len(good), "unusable": [m for m in models if m not in good], "models": models}
-    if len(good) < min_units:
+def verdict_t5(models: dict, share=SHARE, n_models=N_MODELS) -> dict:
+    """models: {model: t5()}. No truncation exclusion (truncated replies are already non-compliant): every model counts, and with three models the
+    share rule means all three must pass. Not evaluable only if a model's result is missing."""
+    out = {"models": models, "usable": len(models)}
+    if len(models) < n_models:
         return out | {"verdict": "not evaluable"}
-    meets = sum(models[m]["passes"] for m in good)
-    return out | {"verdict": "supported" if meets / len(good) >= share else "not supported", "meets": meets}
+    meets = sum(r["passes"] for r in models.values())
+    return out | {"verdict": "supported" if meets / len(models) >= share else "not supported", "meets": meets}
 
 
 def usable(*cells: Cell, limit=TRUNCATION_LIMIT) -> bool:
