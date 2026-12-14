@@ -5,7 +5,8 @@ plan is approved: a run needs the user's go-ahead, the model's own card and a na
     python experiments/paper1_thinking/run_thinking.py --model Qwen/Qwen3-4B --dataset mmlu --arm off --limit 200 --out thinking_regression
 
 --arm on : thinking on, the cap and (optionally) the sampling settings given; no logits are kept.
---arm off: thinking off through the inherited code (greedy, 32 new tokens, logits kept), for the regression check against replication_w1.
+--arm off: thinking off through the inherited code (32 new tokens, logits kept): greedy for the regression check against replication_w1; with
+           --sampling qwen3, the sampled off arm that replaces the stored one if the plan's decoding rule picks sampling.
 """
 
 import argparse
@@ -62,7 +63,7 @@ def main() -> None:
     suite = "replication" if args.dataset in REPLICATION_DATASETS else "sweep"  # the replication's first wording is the off arm's source
     cells = MC_CELLS if args.dataset in REPLICATION_DATASETS else OPEN_CELLS
     conds = [c for c in conditions_for(args.dataset, suite) if c.name in cells and (not args.only or c.name in args.only)]
-    sampling = QWEN3_THINKING_SAMPLING if args.sampling == "qwen3" and args.arm == "on" else None
+    sampling = QWEN3_THINKING_SAMPLING if args.sampling == "qwen3" else None  # both arms: plan, "Decoding"
 
     manifest = load_manifest(MANIFESTS / f"{DATASET_TABLE[args.dataset][0]}.json")
     items, _ = load_items(args.dataset, manifest["source"]["revision"])
@@ -95,7 +96,7 @@ def main() -> None:
         if args.arm == "on":
             run_condition_thinking(runner, cond.name, qids, prompts, path, cap, args.batch_size, sampling, args.seed)
         else:
-            run_condition(runner, cond.name, qids, prompts, path, 32, args.batch_size, cond.labels)
+            run_condition(runner, cond.name, qids, prompts, path, 32, args.batch_size, cond.labels, sampling, args.seed)  # seed + batch number
         print(f"{args.dataset}/{cond.name}: {len(items)} items in {time.time() - t0:.0f}s", flush=True)
 
 

@@ -8,7 +8,7 @@
 #             Then prints truncation at 2,048, 4,096 and 8,192 tokens and the time per batch. Output: runs/thinking_pilot_<sampling>.
 # regression  thinking OFF through the inherited code, the first P1_REG_N (200) MMLU items, then compares the parsed labels with
 #             replication_w1 (same model, same card). Output: runs/thinking_regression.
-# main        thinking on, all datasets and cells, or the one dataset given as the third argument. Refuses to start without P1_PLAN_HASH (the hash of the frozen plan), P1_CAP and P1_SAMPLING, so a
+# main        thinking on, all datasets and cells, or the one dataset given as the third argument; with P1_SAMPLING=qwen3 also the sampled off arm. Refuses to start without P1_PLAN_HASH (the hash of the frozen plan), P1_CAP and P1_SAMPLING, so a
 #             confirmatory run cannot happen before the freeze. Output: runs/thinking_main.
 # The job never uses a token (offline), refuses a card other than P1_EXPECT_CARD, and refuses a tree with local changes to tracked files.
 set -euo pipefail
@@ -38,12 +38,13 @@ case "$GPU" in *"$CARD"*) ;; *) echo "!!! this card is '$GPU', not '$CARD': the 
 env -u PROBE_WORDING "$PY" -m pytest tests/probe_validity -q -x   # nothing starts if the tests fail
 
 SAMPLING="${P1_SAMPLING:-greedy}"
+BATCH="${P1_BATCH:+--batch-size $P1_BATCH}"                # thinking on only, if the pilot runs out of memory (record it in the plan)
 case "$PHASE" in
   pilot)
     N="${P1_PILOT_N:-200}"; CAP="${P1_CAP:-8192}"; OUT="thinking_pilot_${SAMPLING}"
     smoke="thinking_smoke_pilot_$(date +%Y%m%d%H%M%S)"
     "$PY" "$RUN" --model "$MODEL" --dataset mmlu --arm on --cap 64 --limit 16 --only yesno_embedded --sampling "$SAMPLING" --out "$smoke"   # 16 items, one cell, scratch directory
-    "$PY" "$RUN" --model "$MODEL" --dataset mmlu --arm on --cap "$CAP" --limit "$N" --sampling "$SAMPLING" --out "$OUT" >> "$log" 2>&1
+    "$PY" "$RUN" --model "$MODEL" --dataset mmlu --arm on --cap "$CAP" --limit "$N" --sampling "$SAMPLING" $BATCH --out "$OUT" >> "$log" 2>&1
     "$PY" "$REPORT" pilot --dir "experiments/paper1/runs/$OUT/$slug/mmlu" | tee -a "$log"
     ;;
   regression)
@@ -62,7 +63,10 @@ case "$PHASE" in
     OUT="thinking_main"
     echo "frozen plan hash: $P1_PLAN_HASH | cap $P1_CAP | decoding $SAMPLING" | tee -a "$log"
     for d in ${DATASET:-$MC triviaqa}; do
-      "$PY" "$RUN" --model "$MODEL" --dataset "$d" --arm on --cap "$P1_CAP" --sampling "$SAMPLING" --out "$OUT" >> "$log" 2>&1
+      "$PY" "$RUN" --model "$MODEL" --dataset "$d" --arm on --cap "$P1_CAP" --sampling "$SAMPLING" $BATCH --out "$OUT" >> "$log" 2>&1
+      if [ "$SAMPLING" = "qwen3" ] && [ "$d" != "triviaqa" ]; then   # sampled decoding applies to both arms; TriviaQA has no off-arm contrast
+        "$PY" "$RUN" --model "$MODEL" --dataset "$d" --arm off --sampling qwen3 --out thinking_off_sampled >> "$log" 2>&1
+      fi
     done
     echo "$P1_PLAN_HASH" > "experiments/paper1/runs/$OUT/$slug/PLAN_HASH.txt"
     ;;
@@ -71,8 +75,8 @@ esac
 
 # Pack what this phase wrote, with a checksum and a provenance note (nothing is deleted or overwritten).
 dir="experiments/paper1/runs"
-outs=$(cd "$dir" && ls -d thinking_*/"$slug" 2>/dev/null | grep -v smoke | grep -E "thinking_${PHASE}" || true)
-if [ -n "$DATASET" ]; then outs="thinking_main/$slug/$DATASET thinking_main/$slug/PLAN_HASH.txt"; fi   # other jobs may still be writing
+outs=$(cd "$dir" && ls -d thinking_*/"$slug" 2>/dev/null | grep -v smoke | grep -E "thinking_${PHASE}$([ "$PHASE" = main ] && echo "|thinking_off_sampled")" || true)
+if [ -n "$DATASET" ]; then outs="thinking_main/$slug/$DATASET thinking_main/$slug/PLAN_HASH.txt"; [ -d "$dir/thinking_off_sampled/$slug/$DATASET" ] && outs="$outs thinking_off_sampled/$slug/$DATASET"; fi   # other jobs may still be writing
 pack="experiments/paper1/cluster/packages/p1_thinking_${PHASE}_${tag}_$(date +%Y%m%d-%H%M).tar.gz"
 mkdir -p "$(dirname "$pack")"
 { echo "model: $MODEL"; echo "phase: $PHASE"; echo "card: $GPU"; echo "packed: $(date '+%F %T')"; echo "host: $(hostname)"; echo "commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"; } > "$dir/thinking_${PHASE}_PACKAGED_${tag}.txt"

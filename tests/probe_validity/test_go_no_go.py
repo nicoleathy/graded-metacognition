@@ -42,6 +42,20 @@ def test_complete_run_passes_only_with_the_frozen_plan_hash(tmp_path):
     assert G.gate_complete(tmp_path, [MODEL], DATASETS, "0" * 64)["status"] == G.FAIL
 
 
+def test_sampled_runs_need_the_sampled_off_arm(tmp_path):
+    write_run(tmp_path, "thinking_main")
+    write_run(tmp_path, "thinking_off_sampled", thinking=False)
+    (tmp_path / "thinking_main" / SLUG / "PLAN_HASH.txt").write_text(HASH)
+    for out in ("thinking_main", "thinking_off_sampled"):
+        for d in DATASETS:
+            f = tmp_path / out / SLUG / d / "meta.json"
+            f.write_text(json.dumps(json.loads(f.read_text()) | {"sampling": {"temperature": 0.6}}))
+    assert G.gate_complete(tmp_path, [MODEL], DATASETS, HASH)["status"] == G.PASS
+    f = tmp_path / "thinking_off_sampled" / SLUG / "mmlu" / "meta.json"
+    f.write_text(json.dumps(json.loads(f.read_text()) | {"sampling": None}))
+    assert any("sampled off arm" in p for p in G.gate_complete(tmp_path, [MODEL], DATASETS, HASH)["problems"])
+
+
 def test_missing_rows_a_pilot_or_a_thinking_off_run_fail(tmp_path):
     write_run(tmp_path, "thinking_main", skip=("mmlu", "letters_raw"))
     (tmp_path / "thinking_main" / SLUG / "PLAN_HASH.txt").write_text(HASH)

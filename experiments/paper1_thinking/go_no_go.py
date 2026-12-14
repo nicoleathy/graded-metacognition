@@ -46,7 +46,7 @@ def _meta(directory: Path) -> dict | None:
     return json.loads(f.read_text()) if f.exists() else None
 
 
-def gate_complete(runs: Path, models, datasets, plan_hash: str, out="thinking_main") -> dict:
+def gate_complete(runs: Path, models, datasets, plan_hash: str, out="thinking_main", off_out="thinking_off_sampled") -> dict:
     problems = []
     for m in models:
         mdir = runs / out / slug(m)
@@ -64,6 +64,16 @@ def gate_complete(runs: Path, models, datasets, plan_hash: str, out="thinking_ma
                 rows = [r for r in read_jsonl(mdir / d / f"{cell}.jsonl") if r.get("condition") == cell]
                 if len({r["i"] for r in rows}) != EXPECTED_N[d]:
                     problems.append(f"{m}/{d}/{cell}: {len({r['i'] for r in rows})} of {EXPECTED_N[d]} items")
+            if meta.get("sampling") and d in MC_DATASETS:  # sampled decoding: the off arm is rerun with the same settings, on the same card
+                off = _meta(runs / off_out / slug(m) / d)
+                if off is None or off.get("limit") is not None or off.get("thinking") is not False or off.get("n") != EXPECTED_N[d] \
+                        or off.get("sampling") != meta.get("sampling") or off.get("gpu") != meta.get("gpu"):
+                    problems.append(f"{m}/{d}: sampled off arm missing, partial, or with other settings or card")
+                    continue
+                for cell in cells_for(d):
+                    rows = [r for r in read_jsonl(runs / off_out / slug(m) / d / f"{cell}.jsonl") if r.get("condition") == cell]
+                    if len({r["i"] for r in rows}) != EXPECTED_N[d]:
+                        problems.append(f"{m}/{d}/{cell}: sampled off arm has {len({r['i'] for r in rows})} of {EXPECTED_N[d]} items")
     return {"status": FAIL if problems else PASS, "problems": problems}
 
 

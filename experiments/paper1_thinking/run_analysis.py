@@ -2,7 +2,7 @@
 
     python experiments/paper1_thinking/run_analysis.py --models Qwen/Qwen3-1.7B Qwen/Qwen3-4B Qwen/Qwen3-8B --out experiments/paper1/results/thinking_analysis.json
 
-Defaults: --on-dir thinking_main, --off-dir replication_w1 (both under experiments/paper1/runs). The pilot is analysed by report.py, not here.
+Defaults: --on-dir thinking_main, --off-dir replication_w1, or thinking_off_sampled if the on runs were sampled (both under experiments/paper1/runs). The pilot is analysed by report.py, not here.
 """
 
 import argparse
@@ -86,15 +86,25 @@ def summarise(results: dict) -> dict:
     return summary
 
 
+def default_off_dir(on_dir: str, models, runs: Path = RUNS) -> str:
+    """The stored greedy runs, or the sampled rerun if the thinking-on runs were sampled. A mix across models or datasets is refused."""
+    sampled = {bool(json.loads(f.read_text()).get("sampling")) for m in models for f in (runs / on_dir / model_slug(m)).glob("*/meta.json")}
+    if len(sampled) > 1:
+        raise SystemExit("some thinking-on runs are sampled and some greedy: one decoding rule applies to all")
+    return "thinking_off_sampled" if sampled == {True} else "replication_w1"
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", nargs="+", required=True)
     ap.add_argument("--datasets", nargs="+", default=[*REPLICATION_DATASETS, "triviaqa"])
     ap.add_argument("--on-dir", default="thinking_main")
-    ap.add_argument("--off-dir", default="replication_w1")
+    ap.add_argument("--off-dir", help="default: replication_w1, or thinking_off_sampled if the thinking-on runs were sampled")
     ap.add_argument("--n-boot", type=int, default=A.N_BOOT)
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
+    args.off_dir = args.off_dir or default_off_dir(args.on_dir, args.models)
+    print(f"off arm: {args.off_dir}")
     results = {}
     for model in args.models:
         slug = model_slug(model)
