@@ -9,7 +9,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "experiments/paper1_thinking"))
 
 import go_no_go as G  # noqa: E402
-from plan_constants import MC_DATASETS, cells_for  # noqa: E402
+from plan_constants import CHECK_CELLS, MC_DATASETS, cells_for  # noqa: E402
 
 MODEL, N = "Qwen/Qwen3-4B", 12
 SLUG = "Qwen__Qwen3-4B"
@@ -27,8 +27,8 @@ def write_run(runs: Path, out: str, *, thinking=True, limit=None, gpu="RTX 3090"
     for d in DATASETS:
         base = runs / out / SLUG / d
         base.mkdir(parents=True, exist_ok=True)
-        (base / "meta.json").write_text(json.dumps({"n": N, "limit": limit, "thinking": thinking, "gpu": gpu, "batch_size": 16}))
-        for cell in cells_for(d):
+        (base / "meta.json").write_text(json.dumps({"n": N, "limit": limit, "items": "study", "thinking": thinking, "gpu": gpu, "batch_size": 16}))
+        for cell in (CHECK_CELLS if d in MC_DATASETS and out in ("replication_w1", "thinking_regression") else cells_for(d)):  # the regression covers every stored cell
             with (base / f"{cell}.jsonl").open("w") as fh:
                 for i in range(N if skip != (d, cell) else N - 2):
                     text = (texts or {}).get(i, "<think>x</think>\n\nYes" if thinking else "Yes")

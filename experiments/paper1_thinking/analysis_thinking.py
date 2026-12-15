@@ -15,13 +15,15 @@ Numbers that the frozen plan still has to fix are parameters here, not defaults 
 """
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from thinking import CASES, classify, split_row
 
 from probe_validity import metrics as M
 from probe_validity.parse import parse_strict
-from probe_validity.records import direct_outcomes, read_condition
+from probe_validity.generate import read_jsonl
+from probe_validity.records import direct_outcomes
 from probe_validity.scales import PROBE_SCALES
 
 N_BOOT = 10000
@@ -62,8 +64,19 @@ class Cell:
                 "classes": {c: int(np.sum(self.cls == c)) for c in sorted(set(self.cls))}}
 
 
+def read_condition(directory, name: str, items) -> list:
+    """The rows of one condition, placed by item id. A stored run over a longer list (the replication's 2,000 MMLU items, read for a 1,000-item
+    study list) is matched to the study items by qid, not by position; an item without a row is None."""
+    place = {it.qid: k for k, it in enumerate(items)}
+    rows = [None] * len(items)
+    for r in read_jsonl(Path(directory) / f"{name}.jsonl"):
+        if r.get("condition") == name and r.get("qid") in place:
+            rows[place[r["qid"]]] = r
+    return rows
+
+
 def read_cell(directory, name: str, items, scale, thinking: bool) -> Cell:
-    rows = read_condition(directory, name, len(items))
+    rows = read_condition(directory, name, items)
     n = len(rows)
     case, cls, closed = np.full(n, "missing", dtype=object), np.full(n, "missing", dtype=object), np.zeros(n, dtype=bool)
     label, grade = [None] * n, np.full(n, np.nan)
@@ -82,7 +95,7 @@ def read_cell(directory, name: str, items, scale, thinking: bool) -> Cell:
 def read_answers(directory, items, thinking: bool, name: str = "direct_clean"):
     """The model's own answer (Paper 1's scorer). With thinking on, only a reply that follows a closed trace (or no trace) is scored; a truncated or
     unclosed generation has no answer and counts as wrong, as a missing answer does in Paper 1."""
-    rows = read_condition(directory, name, len(items))
+    rows = read_condition(directory, name, items)
     fixed = []
     for row in rows:
         if row is not None and thinking:

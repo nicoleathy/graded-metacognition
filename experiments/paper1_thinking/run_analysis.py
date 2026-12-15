@@ -17,6 +17,7 @@ for p in (ROOT, ROOT / "experiments/paper1", HERE):
 
 import analysis_thinking as A  # noqa: E402
 from common import MANIFESTS, RUNS, model_slug  # noqa: E402
+from plan_constants import manifest_path  # noqa: E402
 from protocol import DATASET_TABLE, REPLICATION_DATASETS  # noqa: E402
 
 from probe_validity.loaders import load_items, load_manifest, select  # noqa: E402
@@ -25,8 +26,9 @@ from probe_validity.scales import PROBE_SCALES  # noqa: E402
 T4_PROBES = ("yesno", "letters", "digits")  # the content-only prompt (C), the cells every probe has
 
 
-def dataset_items(dataset: str):
-    manifest = load_manifest(MANIFESTS / f"{DATASET_TABLE[dataset][0]}.json")
+def dataset_items(dataset: str, study: bool = True):
+    """The items of the main run (the study lists of plan revision 4); study=False gives the replication's full manifest."""
+    manifest = load_manifest(manifest_path(dataset, study, MANIFESTS, DATASET_TABLE[dataset][0]))
     items, _ = load_items(dataset, manifest["source"]["revision"])
     return select(items, manifest)
 

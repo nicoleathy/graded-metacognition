@@ -58,15 +58,16 @@ def gate_complete(runs: Path, models, datasets, plan_hash: str, out="thinking_ma
             if meta is None:
                 problems.append(f"{m}/{d}: no meta.json")
                 continue
-            if meta.get("limit") is not None or meta.get("thinking") is not True or meta.get("n") != EXPECTED_N[d]:
-                problems.append(f"{m}/{d}: not a full thinking-on run (limit {meta.get('limit')}, thinking {meta.get('thinking')}, n {meta.get('n')})")
+            if meta.get("limit") is not None or meta.get("items") != "study" or meta.get("thinking") is not True or meta.get("n") != EXPECTED_N[d]:
+                problems.append(f"{m}/{d}: not a full thinking-on run on the study items (limit {meta.get('limit')}, items {meta.get('items')}, "
+                                f"thinking {meta.get('thinking')}, n {meta.get('n')})")
             for cell in cells_for(d):
                 rows = [r for r in read_jsonl(mdir / d / f"{cell}.jsonl") if r.get("condition") == cell]
                 if len({r["i"] for r in rows}) != EXPECTED_N[d]:
                     problems.append(f"{m}/{d}/{cell}: {len({r['i'] for r in rows})} of {EXPECTED_N[d]} items")
             if meta.get("sampling") and d in MC_DATASETS:  # sampled decoding: the off arm is rerun with the same settings, on the same card
                 off = _meta(runs / off_out / slug(m) / d)
-                if off is None or off.get("limit") is not None or off.get("thinking") is not False or off.get("n") != EXPECTED_N[d] \
+                if off is None or off.get("limit") is not None or off.get("items") != "study" or off.get("thinking") is not False or off.get("n") != EXPECTED_N[d] \
                         or off.get("sampling") != meta.get("sampling") or off.get("gpu") != meta.get("gpu"):
                     problems.append(f"{m}/{d}: sampled off arm missing, partial, or with other settings or card")
                     continue

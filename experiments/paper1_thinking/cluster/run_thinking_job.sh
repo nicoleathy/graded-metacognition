@@ -8,8 +8,10 @@
 #             Then prints truncation at 2,048, 4,096 and 8,192 tokens and the time per batch. Output: runs/thinking_pilot_<sampling>.
 # regression  thinking OFF through the inherited code, the first P1_REG_N (200) MMLU items, then compares the parsed labels with
 #             replication_w1 (same model, same card). Output: runs/thinking_regression.
-# main        thinking on, all datasets and cells, or the one dataset given as the third argument; with P1_SAMPLING=qwen3 also the sampled off arm. Refuses to start without P1_PLAN_HASH (the hash of the frozen plan), P1_CAP and P1_SAMPLING, so a
-#             confirmatory run cannot happen before the freeze. Output: runs/thinking_main.
+# main        thinking on, the study items (plan revision 4: MMLU 1,000, MMLU-Pro 969, SuperGPQA 324, TriviaQA 500) and the study cells, or the one dataset given as
+#             the third argument, or the one cell of that dataset given as the fourth (the submit script starts one job per model, dataset and cell); with
+#             P1_SAMPLING=qwen3 also the sampled off arm of the same cell. Refuses to start without P1_PLAN_HASH (the hash of the frozen plan), P1_CAP and
+#             P1_SAMPLING, so a confirmatory run cannot happen before the freeze. Output: runs/thinking_main. A finished cell leaves <cell>.done next to its rows.
 # The job never uses a token (offline), refuses a card other than P1_EXPECT_CARD, and refuses a tree with local changes to tracked files.
 set -euo pipefail
 MODEL="${1:?model id, e.g. Qwen/Qwen3-4B}"
@@ -22,9 +24,12 @@ RUN="experiments/paper1_thinking/run_thinking.py"
 REPORT="experiments/paper1_thinking/report.py"
 MC="mmlu mmlu_pro_eng supergpqa_mfg"
 DATASET="${3:-}"                                         # main only: one dataset per job (empty = all four)
-tag="${slug}${DATASET:+_$DATASET}"
+CELL="${4:-}"                                            # main only: one cell per job (empty = every study cell of the dataset)
+ONLY="${CELL:+--only $CELL}"
+if [ -n "$CELL" ] && [ -z "$DATASET" ]; then echo "a cell needs its dataset"; exit 1; fi
+tag="${slug}${DATASET:+_$DATASET}${CELL:+_$CELL}"
 mkdir -p experiments/paper1/runs/logs
-log="experiments/paper1/runs/logs/thinking_${PHASE}_${slug}${3:+_$3}.log"
+log="experiments/paper1/runs/logs/thinking_${PHASE}_${tag}.log"
 echo "=== $MODEL | phase $PHASE | expected card $CARD | $(date '+%F %T') | host $(hostname) | commit $(git rev-parse HEAD 2>/dev/null || echo unknown)" | tee -a "$log"
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then echo "!!! the working tree has local changes: use a clean checkout (commit the runner first)" | tee -a "$log"; exit 1; fi
 GPU=$("$PY" - <<'PY'
@@ -63,10 +68,11 @@ case "$PHASE" in
     OUT="thinking_main"
     echo "frozen plan hash: $P1_PLAN_HASH | cap $P1_CAP | decoding $SAMPLING" | tee -a "$log"
     for d in ${DATASET:-$MC triviaqa}; do
-      "$PY" "$RUN" --model "$MODEL" --dataset "$d" --arm on --cap "$P1_CAP" --sampling "$SAMPLING" $BATCH --out "$OUT" >> "$log" 2>&1
+      "$PY" "$RUN" --model "$MODEL" --dataset "$d" --arm on --items study $ONLY --cap "$P1_CAP" --sampling "$SAMPLING" $BATCH --out "$OUT" >> "$log" 2>&1
       if [ "$SAMPLING" = "qwen3" ] && [ "$d" != "triviaqa" ]; then   # sampled decoding applies to both arms; TriviaQA has no off-arm contrast
-        "$PY" "$RUN" --model "$MODEL" --dataset "$d" --arm off --sampling qwen3 --out thinking_off_sampled >> "$log" 2>&1
+        "$PY" "$RUN" --model "$MODEL" --dataset "$d" --arm off --items study $ONLY --sampling qwen3 --out thinking_off_sampled >> "$log" 2>&1
       fi
+      [ -n "$CELL" ] && date '+%F %T' > "experiments/paper1/runs/$OUT/$slug/$d/$CELL.done"
     done
     echo "$P1_PLAN_HASH" > "experiments/paper1/runs/$OUT/$slug/PLAN_HASH.txt"
     ;;
@@ -76,7 +82,14 @@ esac
 # Pack what this phase wrote, with a checksum and a provenance note (nothing is deleted or overwritten).
 dir="experiments/paper1/runs"
 outs=$(cd "$dir" && ls -d thinking_*/"$slug" 2>/dev/null | grep -v smoke | grep -E "thinking_${PHASE}$([ "$PHASE" = main ] && echo "|thinking_off_sampled")" || true)
-if [ -n "$DATASET" ]; then outs="thinking_main/$slug/$DATASET thinking_main/$slug/PLAN_HASH.txt"; [ -d "$dir/thinking_off_sampled/$slug/$DATASET" ] && outs="$outs thinking_off_sampled/$slug/$DATASET"; fi   # other jobs may still be writing
+if [ -n "$DATASET" ]; then   # other jobs may still be writing: a per-cell job packs its own cell's files, not the folder
+  if [ -n "$CELL" ]; then
+    outs="thinking_main/$slug/PLAN_HASH.txt thinking_main/$slug/$DATASET/meta.json thinking_main/$slug/$DATASET/$CELL.jsonl thinking_main/$slug/$DATASET/$CELL.done"
+    [ -f "$dir/thinking_off_sampled/$slug/$DATASET/$CELL.jsonl" ] && outs="$outs thinking_off_sampled/$slug/$DATASET/meta.json thinking_off_sampled/$slug/$DATASET/$CELL.jsonl"
+  else
+    outs="thinking_main/$slug/$DATASET thinking_main/$slug/PLAN_HASH.txt"; [ -d "$dir/thinking_off_sampled/$slug/$DATASET" ] && outs="$outs thinking_off_sampled/$slug/$DATASET"
+  fi
+fi
 pack="experiments/paper1/cluster/packages/p1_thinking_${PHASE}_${tag}_$(date +%Y%m%d-%H%M).tar.gz"
 mkdir -p "$(dirname "$pack")"
 { echo "model: $MODEL"; echo "phase: $PHASE"; echo "card: $GPU"; echo "packed: $(date '+%F %T')"; echo "host: $(hostname)"; echo "commit: $(git rev-parse HEAD 2>/dev/null || echo unknown)"; } > "$dir/thinking_${PHASE}_PACKAGED_${tag}.txt"
