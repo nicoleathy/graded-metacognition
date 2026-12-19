@@ -21,7 +21,8 @@ STUDY_MANIFEST_DIR = HERE / "manifests"
 
 # Filled plan of 14 Dec (not yet frozen)
 BATCH_SIZE = 16  # off arm, regression run, and thinking on unless listed below
-THINKING_BATCH_SIZE = {"Qwen/Qwen3-4B": 8}  # 16 replies at the 8,192 cap are estimated at 27 GB, on a 24 GB card
+# 4B: 16 replies at the 8,192 cap do not fit its 24 GB card. 8B: the greedy pilot ran out of memory at batch 16 on the L40S (plan section 3: halve and record).
+THINKING_BATCH_SIZE = {"Qwen/Qwen3-4B": 8, "Qwen/Qwen3-8B": 8}
 REGRESSION_DATASET, REGRESSION_N, REGRESSION_MIN = "mmlu", 200, 0.95  # label match, in every cell
 REGRESSION_CELLS = tuple(c for c in CHECK_CELLS if c != "direct_clean")  # the seven stored probe cells are gated
 PARSER_MAX_DISAGREEMENT = 0.05

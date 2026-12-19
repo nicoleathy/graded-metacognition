@@ -10,7 +10,7 @@ sys.path.insert(0, str(ROOT / "experiments/paper1_thinking"))
 
 import analysis_thinking as A  # noqa: E402
 import make_study_manifests as M  # noqa: E402
-from plan_constants import CHECK_CELLS, EXPECTED_N, MC_CELLS, STUDY_MANIFEST_DIR, STUDY_MANIFESTS, cells_for  # noqa: E402
+from plan_constants import CHECK_CELLS, BATCH_SIZE, EXPECTED_N, MC_CELLS, STUDY_MANIFEST_DIR, STUDY_MANIFESTS, THINKING_BATCH_SIZE, cells_for  # noqa: E402
 from probe_validity.provenance import sha256_of  # noqa: E402
 
 SOURCE = ROOT / "experiments/paper1/manifests"
@@ -62,3 +62,9 @@ def test_the_main_phase_is_one_job_per_model_dataset_and_cell():
     jobs = [line for line in out.splitlines() if "sbatch" in line]
     assert len(jobs) == 3 * (3 * len(MC_CELLS) + 1) == 66 and len(set(jobs)) == 66
     assert all(" main " in j and not j.rstrip().endswith("main") for j in jobs)
+
+
+def test_the_two_larger_models_think_at_batch_eight_and_every_job_sets_the_allocator():
+    got = {m: THINKING_BATCH_SIZE.get(m, BATCH_SIZE) for m in ("Qwen/Qwen3-1.7B", "Qwen/Qwen3-4B", "Qwen/Qwen3-8B")}
+    assert got == {"Qwen/Qwen3-1.7B": 16, "Qwen/Qwen3-4B": 8, "Qwen/Qwen3-8B": 8}
+    assert "expandable_segments:True" in (ROOT / "experiments/paper1_thinking/cluster/run_thinking_job.sh").read_text()

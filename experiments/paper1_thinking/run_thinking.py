@@ -51,7 +51,7 @@ def main() -> None:
     ap.add_argument("--cap", type=int, default=8192, help="max new tokens with thinking on")
     ap.add_argument("--sampling", choices=("greedy", "qwen3"), default="greedy", help="the decoding rule of the plan; qwen3 = the vendor's thinking settings [verify]")
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--batch-size", type=int, help="default: the plan's (16; 8 for Qwen3-4B with thinking on)")
+    ap.add_argument("--batch-size", type=int, help="default: the plan's (16; 8 for Qwen3-4B and 8B with thinking on)")
     ap.add_argument("--limit", type=int, help="the first N manifest items (the pilot is the first 200); not with --items study")
     ap.add_argument("--items", choices=("full", "study"), default="full",
                     help="full: the replication's manifest and all its stored cells (pilot, regression). study: the main run's item lists and cells (plan revision 4)")

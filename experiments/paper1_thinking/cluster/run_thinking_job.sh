@@ -42,6 +42,8 @@ echo "card: $GPU" | tee -a "$log"
 case "$GPU" in *"$CARD"*) ;; *) echo "!!! this card is '$GPU', not '$CARD': the model's runs must share one card. Stop." | tee -a "$log"; exit 1;; esac
 env -u PROBE_WORDING "$PY" -m pytest tests/probe_validity -q -x   # nothing starts if the tests fail
 
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"   # less fragmentation at the memory limit; does not change replies
+echo "PYTORCH_CUDA_ALLOC_CONF=$PYTORCH_CUDA_ALLOC_CONF" | tee -a "$log"
 SAMPLING="${P1_SAMPLING:-greedy}"
 BATCH="${P1_BATCH:+--batch-size $P1_BATCH}"                # thinking on only, if the pilot runs out of memory (record it in the plan)
 case "$PHASE" in
